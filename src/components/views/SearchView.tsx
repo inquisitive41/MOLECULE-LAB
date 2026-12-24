@@ -256,7 +256,7 @@ export function SearchView({
       imported.push(rec);
     };
 
-    if (raw.includes('V2000') || raw.includes('$$$$')) {
+    if (/\bV2000\b/.test(raw) || raw.includes('M  END')) {
       const parsed = parseSdf(raw);
       failed += parsed.errors;
       for (const item of parsed.records) {

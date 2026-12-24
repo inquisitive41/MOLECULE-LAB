@@ -623,5 +623,86 @@ check('exportXyzFromGraph & exportPdb generate valid coordinate outputs', () => 
   assert.ok(pdb.trim().endsWith('END'));
 });
 
+console.log('\n=== 11. AUDIT REGRESSION TESTS ===');
+check('Gaussian multi-cycle HOMO/LUMO reads LAST converged SCF cycle', () => {
+  const multiCycle = `
+    Gaussian 16
+    SCF Done:  E(RB3LYP) =  -100.100000     A.U.
+    Alpha  occ. eigenvalues --   -0.45000  -0.31000
+    Alpha virt. eigenvalues --    0.01000   0.09000
+    SCF Done:  E(RB3LYP) =  -100.250000     A.U.
+    Alpha  occ. eigenvalues --   -0.42000  -0.25000
+    Alpha virt. eigenvalues --    0.07500   0.15000
+    Alpha virt. eigenvalues --    0.22000   0.31000
+  `;
+  const parsed = parseQMOutput('opt.log', multiCycle);
+  assert.equal(parsed.totalEnergyEh, -100.25);
+  assert.ok(parsed.homoEv !== null && Math.abs(parsed.homoEv - (-0.25 * 27.211386)) < 0.01);
+  assert.ok(parsed.lumoEv !== null && Math.abs(parsed.lumoEv - (0.075 * 27.211386)) < 0.01, `Expected LUMO from last SCF cycle, got ${parsed.lumoEv}`);
+});
+
+check('External XLogP/TPSA invalid or empty strings are ignored and Lipinski/Veber match effective values', () => {
+  const base = buildMoleculeRecord({
+    name: 'Aspirin Base',
+    smiles: 'CC(=O)Oc1ccccc1C(=O)O',
+    provenance: { source: 'user_import', createdAt: '', updatedAt: '' },
+  });
+  const badExt = buildMoleculeRecord({
+    name: 'Aspirin BadExt',
+    smiles: 'CC(=O)Oc1ccccc1C(=O)O',
+    externalProps: { XLogP: '', TPSA: 'N/A' },
+    provenance: { source: 'pubchem', createdAt: '', updatedAt: '' },
+  });
+  assert.equal(badExt.logP, base.logP);
+  assert.equal(badExt.tpsa, base.tpsa);
+  assert.ok(Number.isFinite(badExt.solubilityLogS));
+
+  const highLogP = buildMoleculeRecord({
+    name: 'Aspirin HighExt',
+    smiles: 'CC(=O)Oc1ccccc1C(=O)O',
+    externalProps: { XLogP: 5.6, TPSA: 165 },
+    provenance: { source: 'pubchem', createdAt: '', updatedAt: '' },
+  });
+  assert.equal(highLogP.logP, 5.6);
+  assert.equal(highLogP.lipinskiViolations, 1, 'Lipinski must reflect effective external LogP > 5');
+  assert.equal(highLogP.veberPass, false, 'Veber must reflect effective external TPSA > 140');
+});
+
+check('Biphenyl inter-ring single bond counts as rotatable', () => {
+  const biphenyl = buildMoleculeRecord({
+    name: 'Biphenyl',
+    smiles: 'c1ccccc1c2ccccc2',
+    provenance: { source: 'user_import', createdAt: '', updatedAt: '' },
+  });
+  assert.equal(biphenyl.ringCount, 2);
+  assert.equal(biphenyl.rotatableBonds, 1, `Expected 1 inter-ring rotatable bond, got ${biphenyl.rotatableBonds}`);
+});
+
+check('CO2 does not trigger false-positive aldehyde alert while acetaldehyde triggers REAC-01', () => {
+  const co2 = buildMoleculeRecord({
+    name: 'Carbon Dioxide',
+    smiles: 'O=C=O',
+    provenance: { source: 'user_import', createdAt: '', updatedAt: '' },
+  });
+  assert.equal(co2.toxicity.alerts.some((a) => a.code === 'REAC-01'), false, 'CO2 falsely flagged as aldehyde');
+
+  const acetaldehyde = buildMoleculeRecord({
+    name: 'Acetaldehyde',
+    smiles: 'CC=O',
+    provenance: { source: 'user_import', createdAt: '', updatedAt: '' },
+  });
+  assert.equal(acetaldehyde.toxicity.alerts.some((a) => a.code === 'REAC-01'), true, 'Acetaldehyde should trigger REAC-01');
+});
+
+check('validateCustomBaseUrl blocks 0.0.0.0/8, CGNAT 100.64.0.0/10, and mapped IPv6 hosts', () => {
+  assert.throws(() => validateCustomBaseUrl('https://0.1.2.3/v1'));
+  assert.throws(() => validateCustomBaseUrl('https://100.64.0.1/v1'));
+  assert.throws(() => validateCustomBaseUrl('https://100.127.255.254/v1'));
+  assert.throws(() => validateCustomBaseUrl('https://[::ffff:100.64.0.1]/v1'));
+  assert.throws(() => validateCustomBaseUrl('https://[::ffff:127.0.0.1]/v1'));
+  assert.throws(() => validateCustomBaseUrl('https://[::ffff:169.254.169.254]/v1'));
+  assert.equal(validateCustomBaseUrl('https://100.128.0.1/v1'), 'https://100.128.0.1/v1');
+});
+
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed\n`);
 if (failed > 0) process.exit(1);

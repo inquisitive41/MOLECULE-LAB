@@ -26,36 +26,61 @@ import type {
 export const ALLOWED_PROVIDERS = new Set<AIProviderId>(['gemini', 'openai', 'anthropic', 'custom']);
 const MODEL_ID_RE = /^[A-Za-z0-9._:/-]{1,128}$/;
 
+function normalizeMappedIpv4(host: string): string | null {
+  if (!host.startsWith('::ffff:')) return null;
+  const tail = host.slice(7);
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(tail)) return tail;
+  const parts = tail.split(':');
+  if (parts.length === 2 && /^[0-9a-f]{1,4}$/i.test(parts[0]) && /^[0-9a-f]{1,4}$/i.test(parts[1])) {
+    const hi = parseInt(parts[0], 16);
+    const lo = parseInt(parts[1], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  return null;
+}
+
+function isBlockedIpv4(ip: string, allowLocal: boolean): boolean {
+  if (ip === '0.0.0.0' || ip.startsWith('0.') || ip.startsWith('169.254.')) return true;
+  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip)) return true;
+  if (!allowLocal) {
+    if (
+      ip.startsWith('127.') ||
+      ip.startsWith('10.') ||
+      ip.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(ip)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isBlockedHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (!host) return true;
   if (
     host === 'metadata.google.internal' ||
     host === 'metadata' ||
-    host.startsWith('169.254.') ||
     host.startsWith('fe80:') ||
-    host === '0.0.0.0' ||
     host === '::'
   ) {
     return true;
   }
   const allowLocal = process.env.CUSTOM_AI_ALLOW_LOCAL === 'true';
+  const mappedV4 = normalizeMappedIpv4(host);
+  if (mappedV4) {
+    return isBlockedIpv4(mappedV4, allowLocal);
+  }
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    return isBlockedIpv4(host, allowLocal);
+  }
   if (!allowLocal) {
     if (
       host === 'localhost' ||
       host.endsWith('.localhost') ||
-      host.startsWith('127.') ||
       host === '::1' ||
-      host.startsWith('::ffff:127.') ||
-      host.startsWith('::ffff:10.') ||
-      host.startsWith('::ffff:192.168.') ||
-      /^::ffff:172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-      host.startsWith('::ffff:169.254.') ||
       host.startsWith('fc') ||
-      host.startsWith('fd') ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+      host.startsWith('fd')
     ) {
       return true;
     }
@@ -348,6 +373,7 @@ async function callOpenAICompatible(params: {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
+    redirect: 'error',
     signal: AbortSignal.timeout(45_000),
   });
 
@@ -414,6 +440,7 @@ async function callAnthropicCompatible(params: {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
+    redirect: 'error',
     signal: AbortSignal.timeout(45_000),
   });
 

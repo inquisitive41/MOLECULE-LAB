@@ -28,6 +28,8 @@ interface SystemStatus {
   pubchemReachable: boolean | null;
   chemblReachable: boolean | null;
   geminiConfigured: boolean;
+  aiConfiguredCount?: number;
+  anyAiConfigured?: boolean;
 }
 
 export function SettingsView({
@@ -196,8 +198,12 @@ export function SettingsView({
             </div>
             <div className="p-2.5 rounded bg-slate-50 dark:bg-[#0B101A]">
               <dt className="text-[11px] font-sans text-slate-500">AI Assistant Service</dt>
-              <dd className={status.geminiConfigured ? 'text-teal-500' : 'text-amber-500'}>
-                {status.geminiConfigured ? 'Ready' : 'Key not set'}
+              <dd className={(status.anyAiConfigured ?? status.geminiConfigured) ? 'text-teal-500' : 'text-amber-500'}>
+                {(status.anyAiConfigured ?? status.geminiConfigured)
+                  ? status.aiConfiguredCount && status.aiConfiguredCount > 0
+                    ? `Ready (${status.aiConfiguredCount} configured)`
+                    : 'Ready'
+                  : 'No key configured'}
               </dd>
             </div>
           </dl>

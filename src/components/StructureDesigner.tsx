@@ -48,6 +48,7 @@ export function StructureDesigner({
 }: StructureDesignerProps) {
   const t = TRANSLATIONS[language];
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const dragStartGraphRef = useRef<MolecularGraph | null>(null);
 
   const initialGraph = useMemo<MolecularGraph>(() => {
     if (activeMolecule?.graph?.atoms?.length) {
@@ -170,6 +171,10 @@ export function StructureDesigner({
   const handleAtomPointerDown = (e: React.PointerEvent, atomId: string) => {
     e.stopPropagation();
     if (tool === 'select') {
+      dragStartGraphRef.current = {
+        atoms: graph.atoms.map((a) => ({ ...a })),
+        bonds: graph.bonds.map((b) => ({ ...b })),
+      };
       setDraggingId(atomId);
       setSelectedAtomId(atomId);
       return;
@@ -259,7 +264,21 @@ export function StructureDesigner({
   };
 
   const handlePointerUp = () => {
-    if (draggingId) setDraggingId(null);
+    if (draggingId) {
+      const start = dragStartGraphRef.current;
+      dragStartGraphRef.current = null;
+      if (start) {
+        const moved = start.atoms.some((a, i) => {
+          const cur = graph.atoms[i];
+          return !cur || Math.hypot(cur.x - a.x, cur.y - a.y) > 0.5;
+        });
+        if (moved) {
+          setUndoStack((prev) => [...prev.slice(-29), start]);
+          setRedoStack([]);
+        }
+      }
+      setDraggingId(null);
+    }
   };
 
   const handleBondClick = (e: React.MouseEvent, bond: BondEdge) => {
@@ -442,21 +461,23 @@ export function StructureDesigner({
     });
     const now = new Date().toISOString();
     const isUpdate = keepExistingId && Boolean(activeMolecule);
+    const nextSmiles = graphToSmiles(with3D);
+    const structureUnchanged = isUpdate && activeMolecule!.smiles === nextSmiles;
     return buildMoleculeRecord({
       id: isUpdate ? activeMolecule!.id : genId('EDT'),
       name: name.trim() || 'Custom Structure',
-      smiles: graphToSmiles(with3D),
+      smiles: nextSmiles,
       graph: with3D,
       provenance: {
         source: 'user_editor',
-        externalId: isUpdate ? activeMolecule!.provenance.externalId : undefined,
+        externalId: structureUnchanged ? activeMolecule!.provenance.externalId : undefined,
         parentId: !isUpdate && activeMolecule ? activeMolecule.id : activeMolecule?.provenance.parentId,
         operation: isUpdate ? 'edited_in_2d' : activeMolecule ? 'saved_copy' : 'drawn_in_2d',
         createdAt: isUpdate ? activeMolecule!.provenance.createdAt : now,
         updatedAt: now,
       },
-      externalProps: isUpdate ? activeMolecule!.externalProps : undefined,
-      qmResults: isUpdate ? activeMolecule!.qmResults : undefined,
+      externalProps: structureUnchanged ? activeMolecule!.externalProps : undefined,
+      qmResults: structureUnchanged ? activeMolecule!.qmResults : undefined,
       reviewStatus: isUpdate ? activeMolecule!.reviewStatus : undefined,
       tags: isUpdate ? activeMolecule!.tags : undefined,
       notes: isUpdate ? activeMolecule!.notes : undefined,
@@ -765,6 +786,8 @@ export function StructureDesigner({
             onPointerDown={handleCanvasClick}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            onPointerLeave={handlePointerUp}
           >
             {/* Subtle scientific coordinate grid */}
             <defs>

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Plus, Sparkles } from 'lucide-react';
 import { SAFE_SUBSTITUENTS, generateAnalogues } from '../../../shared/chemEngine.ts';
 import type { Language, MoleculeRecord, ProjectRecord } from '../../../shared/types.ts';
@@ -34,6 +34,15 @@ export function GenerationView({
   const [results, setResults] = useState<MoleculeRecord[]>([]);
   const [stats, setStats] = useState<{ rejected: number; blocked: number; dup: number } | null>(null);
   const [addedIds, setAddedIds] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    setSeedId(activeMolecule?.id || project.molecules[0]?.id || '');
+    setMaxMW(project.targetConstraints.mwMax || 450);
+    setAllowedElements(project.allowedElements);
+    setResults([]);
+    setStats(null);
+    setAddedIds(new Set());
+  }, [project.id]);
 
   const toggleItem = (list: string[], val: string, setter: (v: string[]) => void) => {
     setter(list.includes(val) ? list.filter((x) => x !== val) : [...list, val]);

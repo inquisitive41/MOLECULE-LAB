@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Check, Copy, Download, Play, Upload } from 'lucide-react';
 import { exportXyz, generateQMInput, parseQMOutput } from '../../../shared/chemEngine.ts';
@@ -24,6 +24,13 @@ export function CompChemView({ molecule, language, dark, onRunFFOpt, onSaveQMRes
   const [qmPreview, setQmPreview] = useState<QMImportedResult | null>(null);
   const [qmFilename, setQmFilename] = useState('pasted_qm.out');
   const [qmError, setQmError] = useState('');
+
+  useEffect(() => {
+    setQmPaste('');
+    setQmPreview(null);
+    setQmFilename('pasted_qm.out');
+    setQmError('');
+  }, [molecule?.id]);
 
   const script = useMemo(() => {
     if (!molecule) return null;
@@ -245,7 +252,10 @@ export function CompChemView({ molecule, language, dark, onRunFFOpt, onSaveQMRes
 
         <textarea
           value={qmPaste}
-          onChange={(e) => setQmPaste(e.target.value)}
+          onChange={(e) => {
+            setQmPaste(e.target.value);
+            setQmFilename('pasted_qm.out');
+          }}
           rows={5}
           placeholder={
             language === 'ru'

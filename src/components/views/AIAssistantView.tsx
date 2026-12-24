@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -123,7 +123,7 @@ const FALLBACK_PROVIDERS: AIProviderInfo[] = [
   {
     id: 'gemini',
     label: 'Google Gemini',
-    configured: true,
+    configured: false,
     defaultModel: 'gemini-helium',
     models: ['gemini-helium', 'gemini-2.5-flash', 'gemini-2.5-pro'],
     supportsCustomModel: false,
@@ -153,7 +153,9 @@ export function AIAssistantView({
   const [savedBadges, setSavedBadges] = useState<Record<string, boolean>>({});
 
   // Sync chat history when switching active project
+  const activeProjectIdRef = useRef(project.id);
   useEffect(() => {
+    activeProjectIdRef.current = project.id;
     setMessages(project.aiHistory ?? []);
     setSavedBadges({});
   }, [project.id]);
@@ -221,6 +223,7 @@ export function AIAssistantView({
       // retain existing state
     } finally {
       setProvidersLoading(false);
+      setEndpointsLoaded(true);
     }
   };
 
@@ -240,12 +243,13 @@ export function AIAssistantView({
     return providers.find((p) => p.id === id) ?? providers[0];
   }, [providers, selectedSource, activeProfile]);
 
-  // Fallback gracefully if a selected custom profile was deleted
+  // Fallback gracefully if a selected custom profile was deleted or no longer exists
+  const [endpointsLoaded, setEndpointsLoaded] = useState(false);
   useEffect(() => {
-    if (selectedSource.startsWith(PROFILE_PREFIX) && profiles.length > 0 && !activeProfile) {
+    if (endpointsLoaded && !providersLoading && selectedSource.startsWith(PROFILE_PREFIX) && !activeProfile) {
       setSelectedSource('gemini');
     }
-  }, [selectedSource, profiles, activeProfile]);
+  }, [endpointsLoaded, providersLoading, selectedSource, activeProfile]);
 
   // Sync model selection when switching provider/profile
   useEffect(() => {
@@ -513,6 +517,7 @@ export function AIAssistantView({
     };
 
     const activeLabel = activeProfile?.label ?? activeBuiltIn?.label ?? selectedSource;
+    const reqProjectId = project.id;
 
     try {
       const payload: Record<string, unknown> = {
@@ -540,6 +545,7 @@ export function AIAssistantView({
         profileLabel?: string;
         model?: string;
       };
+      if (activeProjectIdRef.current !== reqProjectId) return;
       if (!res.ok) {
         appendMessages([
           ...withUser,
@@ -565,6 +571,7 @@ export function AIAssistantView({
         ]);
       }
     } catch (err) {
+      if (activeProjectIdRef.current !== reqProjectId) return;
       appendMessages([
         ...withUser,
         {

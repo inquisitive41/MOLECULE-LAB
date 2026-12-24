@@ -277,6 +277,13 @@ export function ReportsView({ project, language, dark, onDeleteReportEntry }: Re
                 ))}
               </tbody>
             </table>
+            {project.molecules.length > 30 && (
+              <p className="mt-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                {language === 'ru'
+                  ? `Показаны первые 30 из ${project.molecules.length} структур. Полный набор доступен в экспорте CSV / JSON / SDF.`
+                  : `Showing first 30 of ${project.molecules.length} structures. Full dataset is included in CSV / JSON / SDF exports.`}
+              </p>
+            )}
           </div>
         </section>
 

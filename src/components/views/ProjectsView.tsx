@@ -32,6 +32,7 @@ export function ProjectsView({
   const [desc, setDesc] = useState('');
   const [goal, setGoal] = useState('');
   const [showArchived, setShowArchived] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
 
   const handleCreate = () => {
     if (!name.trim()) return;
@@ -51,16 +52,28 @@ export function ProjectsView({
 
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
+    e.target.value = '';
     if (!f) return;
+    setImportError(null);
     const reader = new FileReader();
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result)) as ProjectRecord;
-        if (parsed && parsed.name && Array.isArray(parsed.molecules)) {
+        if (parsed && typeof parsed.name === 'string' && parsed.name.trim() && Array.isArray(parsed.molecules)) {
           onImportProject({ ...parsed, id: genId('PRJ') });
+        } else {
+          setImportError(
+            language === 'ru'
+              ? 'Некорректный JSON проекта: отсутствуют обязательные поля name или molecules.'
+              : 'Invalid project JSON: missing required name or molecules fields.',
+          );
         }
       } catch {
-        // ignore invalid json
+        setImportError(
+          language === 'ru'
+            ? 'Не удалось прочитать файл: синтаксическая ошибка JSON.'
+            : 'Could not read file: malformed JSON syntax.',
+        );
       }
     };
     reader.readAsText(f);
@@ -94,6 +107,12 @@ export function ProjectsView({
           </button>
         </div>
       </div>
+
+      {importError && (
+        <div className="px-3.5 py-2 text-xs rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400">
+          {importError}
+        </div>
+      )}
 
       {/* Create New Project */}
       <div className="density-pad rounded-2xl glass-panel grid grid-cols-1 md:grid-cols-12 gap-3 items-end">

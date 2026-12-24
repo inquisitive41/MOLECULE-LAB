@@ -301,20 +301,34 @@ function runJobAsync(jobId: string, payload: Record<string, unknown>, startIndex
   }
 
   const startedMs = Date.now();
-  const mols = project.molecules;
-  let index = Math.max(0, Math.min(startIndex, mols.length));
+  const initialCount = project.molecules.length;
+  let index = Math.max(0, Math.min(startIndex, initialCount));
 
-  const step = () => {
+  const step = async () => {
     const current = jobsState.find((j) => j.id === jobId);
     if (!current || current.status === 'cancelled' || current.status === 'paused') {
       jobTimers.delete(jobId);
       return;
     }
 
+    const liveProject = projectsState.find((p) => p.id === current.projectId);
+    if (!liveProject) {
+      current.status = 'failed';
+      current.error = `Project ${current.projectId} no longer exists`;
+      current.completedAt = new Date().toISOString();
+      current.durationMs = Date.now() - startedMs;
+      current.logs.push(`[ERROR] ${current.error}`);
+      saveJobs(jobsState);
+      jobTimers.delete(jobId);
+      return;
+    }
+
     try {
       if (current.type === 'property_batch' || current.type === 'stability_safety') {
-        if (index < mols.length) {
-          const m = mols[index];
+        const molCount = liveProject.molecules.length;
+        current.totalItems = molCount;
+        if (index < molCount) {
+          const m = liveProject.molecules[index];
           const rebuilt = buildMoleculeRecord({
             id: m.id,
             name: m.name,
@@ -328,26 +342,28 @@ function runJobAsync(jobId: string, payload: Record<string, unknown>, startIndex
             tags: m.tags,
             notes: m.notes,
           });
-          project.molecules[index] = rebuilt;
+          liveProject.molecules[index] = rebuilt;
           index += 1;
           current.processedItems = index;
-          current.progress = Math.round((index / Math.max(mols.length, 1)) * 100);
+          current.progress = Math.round((index / Math.max(molCount, 1)) * 100);
           current.logs.push(
             `Evaluated ${rebuilt.name} (${rebuilt.formula}) | MW=${rebuilt.molecularWeight} | Toxicity=${rebuilt.toxicity.overallStatus}`,
           );
           if (current.logs.length > 80) current.logs.shift();
           saveJobs(jobsState);
-          const timer = setTimeout(step, 40);
+          const timer = setTimeout(() => { void step(); }, 40);
           jobTimers.set(jobId, timer);
           return;
         }
-        project.updatedAt = new Date().toISOString();
+        liveProject.updatedAt = new Date().toISOString();
         saveProjects(projectsState);
       } else if (current.type === 'geometry_opt') {
-        if (index < mols.length) {
-          const m = mols[index];
-          const opt = minimizeForceField(m.graph, Number(payload.maxIterations || 80));
-          project.molecules[index] = buildMoleculeRecord({
+        const molCount = liveProject.molecules.length;
+        current.totalItems = molCount;
+        if (index < molCount) {
+          const m = liveProject.molecules[index];
+          const opt = minimizeForceField(m.graph, Math.max(10, Math.min(400, Number(payload.maxIterations || 80))));
+          liveProject.molecules[index] = buildMoleculeRecord({
             id: m.id,
             name: m.name,
             smiles: m.smiles,
@@ -362,23 +378,23 @@ function runJobAsync(jobId: string, payload: Record<string, unknown>, startIndex
           });
           index += 1;
           current.processedItems = index;
-          current.progress = Math.round((index / Math.max(mols.length, 1)) * 100);
+          current.progress = Math.round((index / Math.max(molCount, 1)) * 100);
           current.logs.push(
             `FF Opt ${m.name}: ${opt.result.initialEnergyKcal} → ${opt.result.finalEnergyKcal} kcal/mol (${opt.result.converged ? 'converged' : 'max iter'})`,
           );
           if (current.logs.length > 80) current.logs.shift();
           saveJobs(jobsState);
-          const timer = setTimeout(step, 50);
+          const timer = setTimeout(() => { void step(); }, 50);
           jobTimers.set(jobId, timer);
           return;
         }
-        project.updatedAt = new Date().toISOString();
+        liveProject.updatedAt = new Date().toISOString();
         saveProjects(projectsState);
       } else if (current.type === 'nsga2_optimization') {
         const config = payload.config as OptimizationConfig;
-        const result = runNSGA2Optimization(project.molecules, config);
-        project.optimizationRuns = [result, ...project.optimizationRuns].slice(0, 15);
-        project.updatedAt = new Date().toISOString();
+        const result = runNSGA2Optimization(liveProject.molecules, config);
+        liveProject.optimizationRuns = [result, ...liveProject.optimizationRuns].slice(0, 15);
+        liveProject.updatedAt = new Date().toISOString();
         saveProjects(projectsState);
         current.processedItems = result.totalEvaluated;
         current.totalItems = result.totalEvaluated;
@@ -388,17 +404,18 @@ function runJobAsync(jobId: string, payload: Record<string, unknown>, startIndex
         );
       } else if (current.type === 'generation') {
         const seedId = String(payload.seedId ?? '');
-        const seed = project.molecules.find((m) => m.id === seedId) ?? project.molecules[0];
+        const seed = liveProject.molecules.find((m) => m.id === seedId) ?? liveProject.molecules[0];
         if (!seed) throw new Error('No seed molecule available');
+        const safeCount = Math.max(1, Math.min(200, Math.round(Number(payload.count || 12)) || 12));
         const gen = generateAnalogues({
           seed,
-          count: Number(payload.count || 12),
-          allowedElements: project.allowedElements,
-          maxMW: project.targetConstraints.mwMax,
+          count: safeCount,
+          allowedElements: liveProject.allowedElements,
+          maxMW: liveProject.targetConstraints.mwMax,
           requireSafetyPass: true,
         });
-        project.molecules = [...project.molecules, ...gen.candidates];
-        project.updatedAt = new Date().toISOString();
+        liveProject.molecules = [...liveProject.molecules, ...gen.candidates];
+        liveProject.updatedAt = new Date().toISOString();
         saveProjects(projectsState);
         current.processedItems = gen.candidates.length;
         current.totalItems = gen.candidates.length;
@@ -406,6 +423,46 @@ function runJobAsync(jobId: string, payload: Record<string, unknown>, startIndex
         current.logs.push(
           `Generated ${gen.candidates.length} analogues (blocked=${gen.blockedCount}, rejected=${gen.rejectedCount}, dup=${gen.duplicateCount})`,
         );
+      } else if (current.type === 'db_sync') {
+        let pubchemOk = false;
+        let chemblOk = false;
+        try {
+          const pc = await fetch(
+            'https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2244/property/MolecularFormula/JSON',
+            { signal: AbortSignal.timeout(4000) },
+          );
+          pubchemOk = pc.ok;
+        } catch {
+          pubchemOk = false;
+        }
+        try {
+          const ch = await fetch('https://www.ebi.ac.uk/chembl/api/data/molecule/CHEMBL25.json', {
+            signal: AbortSignal.timeout(4000),
+          });
+          chemblOk = ch.ok;
+        } catch {
+          chemblOk = false;
+        }
+        const linkedPubchem = liveProject.molecules.filter(
+          (m) => m.provenance?.source === 'pubchem' && Boolean(m.provenance.externalId),
+        ).length;
+        const linkedChembl = liveProject.molecules.filter(
+          (m) => m.provenance?.source === 'chembl' && Boolean(m.provenance.externalId),
+        ).length;
+        const total = liveProject.molecules.length;
+        current.totalItems = total;
+        current.processedItems = total;
+        current.progress = 100;
+        current.logs.push(
+          `PubChem=${pubchemOk ? 'reachable' : 'unreachable'} (${linkedPubchem} linked) | ChEMBL=${chemblOk ? 'reachable' : 'unreachable'} (${linkedChembl} linked)`,
+        );
+      }
+
+      // Re-lookup status in case the user paused/cancelled while an async fetch was in flight
+      const latest = jobsState.find((j) => j.id === jobId);
+      if (!latest || latest.status === 'cancelled' || latest.status === 'paused') {
+        jobTimers.delete(jobId);
+        return;
       }
 
       current.status = 'completed';
@@ -426,7 +483,7 @@ function runJobAsync(jobId: string, payload: Record<string, unknown>, startIndex
     }
   };
 
-  const timer = setTimeout(step, 40);
+  const timer = setTimeout(() => { void step(); }, 40);
   jobTimers.set(jobId, timer);
 }
 
@@ -484,6 +541,9 @@ async function startServer() {
       }
     }
 
+    const builtInConfigured = listAIProviders().filter((p) => p.configured).length;
+    const customConfigured = aiProfilesState.filter((p) => isProfileConfigured(p)).length;
+
     res.json({
       uptimeSec: Math.round(process.uptime()),
       nodeVersion: process.version,
@@ -498,6 +558,8 @@ async function startServer() {
       pubchemReachable,
       chemblReachable,
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      aiConfiguredCount: builtInConfigured + customConfigured,
+      anyAiConfigured: builtInConfigured + customConfigured > 0,
     });
   });
 
@@ -575,22 +637,67 @@ async function startServer() {
       res.status(404).json({ error: 'Project not found' });
       return;
     }
-    const incoming = req.body as Partial<ProjectRecord>;
-    if (!incoming || typeof incoming !== 'object') {
+    const incoming = req.body as Record<string, unknown>;
+    if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
       res.status(400).json({ error: 'Invalid project payload' });
       return;
     }
+
+    const arrayFields = [
+      'allowedElements',
+      'molecules',
+      'searchProfiles',
+      'optimizationRuns',
+      'comparisonIds',
+      'history',
+      'aiHistory',
+      'aiReportEntries',
+    ] as const;
+    for (const field of arrayFields) {
+      if (field in incoming && incoming[field] !== undefined && !Array.isArray(incoming[field])) {
+        res.status(400).json({ error: `Field "${field}" must be an array` });
+        return;
+      }
+    }
+
     if (Array.isArray(incoming.molecules)) {
-      const blockReason = containsBlockedMolecule(incoming.molecules);
+      const blockReason = containsBlockedMolecule(incoming.molecules as MoleculeRecord[]);
       if (blockReason) {
         res.status(403).json({ error: blockReason });
         return;
       }
     }
+
+    const prev = projectsState[idx];
     const updated: ProjectRecord = {
-      ...projectsState[idx],
-      ...incoming,
+      ...prev,
       id: req.params.id,
+      name: typeof incoming.name === 'string' && incoming.name.trim() ? incoming.name.trim().slice(0, 140) : prev.name,
+      description: typeof incoming.description === 'string' ? incoming.description.slice(0, 2000) : prev.description,
+      goal: typeof incoming.goal === 'string' ? incoming.goal.slice(0, 1000) : prev.goal,
+      archived: typeof incoming.archived === 'boolean' ? incoming.archived : prev.archived,
+      allowedElements: Array.isArray(incoming.allowedElements)
+        ? (incoming.allowedElements as string[]).filter((e) => typeof e === 'string').slice(0, 32)
+        : prev.allowedElements,
+      targetConstraints:
+        incoming.targetConstraints && typeof incoming.targetConstraints === 'object' && !Array.isArray(incoming.targetConstraints)
+          ? { ...prev.targetConstraints, ...(incoming.targetConstraints as ProjectRecord['targetConstraints']) }
+          : prev.targetConstraints,
+      molecules: Array.isArray(incoming.molecules) ? (incoming.molecules as MoleculeRecord[]) : prev.molecules,
+      searchProfiles: Array.isArray(incoming.searchProfiles)
+        ? (incoming.searchProfiles as ProjectRecord['searchProfiles'])
+        : prev.searchProfiles,
+      optimizationRuns: Array.isArray(incoming.optimizationRuns)
+        ? (incoming.optimizationRuns as ProjectRecord['optimizationRuns'])
+        : prev.optimizationRuns,
+      comparisonIds: Array.isArray(incoming.comparisonIds)
+        ? (incoming.comparisonIds as string[]).filter((id) => typeof id === 'string')
+        : prev.comparisonIds,
+      history: Array.isArray(incoming.history) ? (incoming.history as ProjectRecord['history']) : prev.history,
+      aiHistory: Array.isArray(incoming.aiHistory) ? (incoming.aiHistory as ProjectRecord['aiHistory']) : prev.aiHistory,
+      aiReportEntries: Array.isArray(incoming.aiReportEntries)
+        ? (incoming.aiReportEntries as ProjectRecord['aiReportEntries'])
+        : prev.aiReportEntries,
       updatedAt: new Date().toISOString(),
     };
     projectsState[idx] = updated;
@@ -1029,12 +1136,20 @@ async function startServer() {
     }
     const action = String(req.body?.action ?? '');
     if (action === 'cancel') {
+      if (job.status === 'completed' || job.status === 'cancelled' || job.status === 'failed') {
+        res.status(409).json({ error: `Cannot cancel job in "${job.status}" state` });
+        return;
+      }
       const t = jobTimers.get(job.id);
       if (t) clearTimeout(t);
       jobTimers.delete(job.id);
       job.status = 'cancelled';
       job.logs.push(`[${new Date().toISOString()}] Cancelled by user`);
     } else if (action === 'pause') {
+      if (job.status !== 'running' && job.status !== 'queued') {
+        res.status(409).json({ error: `Only running or queued jobs can be paused (current: "${job.status}")` });
+        return;
+      }
       const t = jobTimers.get(job.id);
       if (t) clearTimeout(t);
       jobTimers.delete(job.id);
@@ -1049,10 +1164,19 @@ async function startServer() {
       job.logs.push(`[${new Date().toISOString()}] Resuming job from item ${job.processedItems}`);
       runJobAsync(job.id, job.payload ?? {}, job.processedItems);
     } else if (action === 'retry') {
+      if (job.status === 'running' || job.status === 'queued') {
+        res.status(409).json({ error: 'Cannot retry an active job; pause or cancel it first' });
+        return;
+      }
+      const t = jobTimers.get(job.id);
+      if (t) clearTimeout(t);
+      jobTimers.delete(job.id);
       job.status = 'queued';
       job.progress = 0;
       job.processedItems = 0;
       job.error = undefined;
+      job.completedAt = undefined;
+      job.durationMs = undefined;
       job.logs.push(`[${new Date().toISOString()}] Re-queued by user`);
       runJobAsync(job.id, job.payload ?? {}, 0);
     } else {

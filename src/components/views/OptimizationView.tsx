@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CartesianGrid,
   Line,
@@ -71,6 +71,17 @@ export function OptimizationView({
   const [axisY, setAxisY] = useState<string>('solubilityLogS');
   const [compareRunAId, setCompareRunAId] = useState<string>(project.optimizationRuns[0]?.id ?? '');
   const [compareRunBId, setCompareRunBId] = useState<string>(project.optimizationRuns[1]?.id ?? '');
+
+  useEffect(() => {
+    setMwMin(project.targetConstraints.mwMin);
+    setMwMax(project.targetConstraints.mwMax);
+    setLogPMin(project.targetConstraints.logPMin);
+    setLogPMax(project.targetConstraints.logPMax);
+    setTpsaMax(project.targetConstraints.tpsaMax);
+    setActiveRun(project.optimizationRuns[0] ?? null);
+    setCompareRunAId(project.optimizationRuns[0]?.id ?? '');
+    setCompareRunBId(project.optimizationRuns[1]?.id ?? '');
+  }, [project.id]);
 
   const handleRun = () => {
     const config: OptimizationConfig = {

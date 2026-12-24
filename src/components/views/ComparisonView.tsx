@@ -135,7 +135,7 @@ export function ComparisonView({
       for (const m of selected.slice(0, 5)) {
         const raw = Number(m[ax.key] ?? 0);
         const norm = ax.key === 'logP' ? Math.max(0, Math.min(100, ((raw + 2) / 7) * 100)) : Math.max(0, Math.min(100, (raw / ax.max) * 100));
-        row[m.name] = Number(norm.toFixed(1));
+        row[m.id] = Number(norm.toFixed(1));
       }
       return row;
     });
@@ -375,7 +375,7 @@ export function ComparisonView({
                       <Radar
                         key={m.id}
                         name={m.name}
-                        dataKey={m.name}
+                        dataKey={m.id}
                         stroke={RADAR_COLORS[i % RADAR_COLORS.length]}
                         fill={RADAR_COLORS[i % RADAR_COLORS.length]}
                         fillOpacity={0.16}

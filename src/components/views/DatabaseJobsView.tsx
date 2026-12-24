@@ -114,8 +114,13 @@ export function DatabaseJobsView({
                             <Pause className="w-3.5 h-3.5" />
                           </button>
                         )}
-                        {(j.status === 'paused' || j.status === 'failed' || j.status === 'cancelled') && (
-                          <button onClick={() => onJobAction(j.id, 'retry')} className="p-1 text-teal-500 hover:bg-teal-500/10 rounded" title="Retry / Resume">
+                        {j.status === 'paused' && (
+                          <button onClick={() => onJobAction(j.id, 'resume')} className="p-1 text-teal-500 hover:bg-teal-500/10 rounded" title="Resume">
+                            <Play className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {(j.status === 'failed' || j.status === 'cancelled') && (
+                          <button onClick={() => onJobAction(j.id, 'retry')} className="p-1 text-teal-500 hover:bg-teal-500/10 rounded" title="Retry">
                             <RotateCcw className="w-3.5 h-3.5" />
                           </button>
                         )}

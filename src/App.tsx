@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Atom,
@@ -119,6 +119,10 @@ export default function App() {
   const [consoleOpen, setConsoleOpen] = useState(false);
 
   const [projects, setProjects] = useState<ProjectRecord[]>(() => createDefaultProjects());
+  const projectsRef = useRef<ProjectRecord[]>(projects);
+  useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
   const [activeProjectId, setActiveProjectId] = useState<string>('PRJ-001');
   const [activeMoleculeId, setActiveMoleculeId] = useState<string | null>(null);
   const [jobs, setJobs] = useState<ComputationalJob[]>([]);
@@ -247,34 +251,30 @@ export default function App() {
     return { matchedNav: matchedNav.slice(0, 6), matchedMols };
   }, [globalQuery, activeProject?.molecules, t.nav]);
 
-  // Persist project update helper
+  // Persist project update helper (synchronous ref prevents React 19 batching race)
   const updateProject = useCallback(
     async (projectId: string, updater: (p: ProjectRecord) => ProjectRecord) => {
-      let nextProj: ProjectRecord | null = null;
-      setProjects((prev) =>
-        prev.map((p) => {
-          if (p.id !== projectId) return p;
-          nextProj = { ...updater(p), updatedAt: new Date().toISOString() };
-          return nextProj;
-        }),
-      );
-      if (nextProj) {
-        try {
-          const res = await fetch(`/api/v1/projects/${projectId}`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(nextProj),
-          });
-          if (!res.ok) {
-            const err = (await res.json().catch(() => ({}))) as { error?: string };
-            if (err.error) notify(err.error);
-          }
-        } catch {
-          // keep client state
+      const current = projectsRef.current.find((p) => p.id === projectId);
+      if (!current) return;
+      const nextProj: ProjectRecord = { ...updater(current), updatedAt: new Date().toISOString() };
+      const nextList = projectsRef.current.map((p) => (p.id === projectId ? nextProj : p));
+      projectsRef.current = nextList;
+      setProjects(nextList);
+      try {
+        const res = await fetch(`/api/v1/projects/${projectId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(nextProj),
+        });
+        if (!res.ok) {
+          const err = (await res.json().catch(() => ({}))) as { error?: string };
+          if (err.error) notify(err.error);
         }
+      } catch {
+        notify(language === 'ru' ? 'Не удалось сохранить проект на сервер' : 'Failed to save project to server');
       }
     },
-    [notify],
+    [notify, language],
   );
 
   // Actions
@@ -286,6 +286,7 @@ export default function App() {
         notify(language === 'ru' ? 'Заблокировано политикой безопасности.' : 'Blocked by safety policy.');
         return;
       }
+      let firstAddedId: string | null = null;
       let addedCount = 0;
       updateProject(activeProject.id, (p) => {
         const existingIds = new Set(p.molecules.map((m) => m.id));
@@ -302,6 +303,7 @@ export default function App() {
         });
         addedCount = deduped.length;
         if (deduped.length === 0) return p;
+        firstAddedId = deduped[0].id;
         return {
           ...p,
           molecules: [...deduped, ...p.molecules],
@@ -311,7 +313,7 @@ export default function App() {
           ],
         };
       });
-      setActiveMoleculeId(safe[0].id);
+      if (firstAddedId) setActiveMoleculeId(firstAddedId);
       notify(
         addedCount > 0
           ? language === 'ru'
@@ -481,55 +483,85 @@ export default function App() {
   );
 
   const handleCreateProject = async (data: { name: string; description: string; goal: string }) => {
-    const res = await fetch('/api/v1/projects', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    });
-    if (res.ok) {
-      const { project } = (await res.json()) as { project: ProjectRecord };
-      setProjects((prev) => [project, ...prev]);
-      setActiveProjectId(project.id);
-      notify(language === 'ru' ? `Создан проект «${project.name}»` : `Created "${project.name}"`);
+    try {
+      const res = await fetch('/api/v1/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+      if (res.ok) {
+        const { project } = (await res.json()) as { project: ProjectRecord };
+        setProjects((prev) => [project, ...prev]);
+        setActiveProjectId(project.id);
+        notify(language === 'ru' ? `Создан проект «${project.name}»` : `Created "${project.name}"`);
+      } else {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        notify(err.error || (language === 'ru' ? 'Не удалось создать проект' : 'Failed to create project'));
+      }
+    } catch {
+      notify(language === 'ru' ? 'Ошибка сети при создании проекта' : 'Network error creating project');
     }
   };
 
   const handleDuplicateProject = async (p: ProjectRecord) => {
-    const copy = { ...p, id: genId('PRJ'), name: `${p.name} (Copy)` };
-    const res = await fetch('/api/v1/projects', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(copy),
-    });
-    if (res.ok) {
-      const { project } = (await res.json()) as { project: ProjectRecord };
-      setProjects((prev) => [project, ...prev]);
-      notify(language === 'ru' ? 'Проект скопирован' : 'Project duplicated');
+    try {
+      const copy = { ...p, id: genId('PRJ'), name: `${p.name} (Copy)` };
+      const res = await fetch('/api/v1/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(copy),
+      });
+      if (res.ok) {
+        const { project } = (await res.json()) as { project: ProjectRecord };
+        setProjects((prev) => [project, ...prev]);
+        notify(language === 'ru' ? 'Проект скопирован' : 'Project duplicated');
+      } else {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        notify(err.error || (language === 'ru' ? 'Не удалось скопировать проект' : 'Failed to duplicate project'));
+      }
+    } catch {
+      notify(language === 'ru' ? 'Ошибка сети при копировании проекта' : 'Network error duplicating project');
     }
   };
 
   const handleImportProject = async (p: ProjectRecord) => {
-    const res = await fetch('/api/v1/projects', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(p),
-    });
-    if (res.ok) {
-      const { project } = (await res.json()) as { project: ProjectRecord };
-      setProjects((prev) => [project, ...prev]);
-      setActiveProjectId(project.id);
-      notify(language === 'ru' ? 'Проект импортирован' : 'Project imported');
+    try {
+      const res = await fetch('/api/v1/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(p),
+      });
+      if (res.ok) {
+        const { project } = (await res.json()) as { project: ProjectRecord };
+        setProjects((prev) => [project, ...prev]);
+        setActiveProjectId(project.id);
+        notify(language === 'ru' ? 'Проект импортирован' : 'Project imported');
+      } else {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        notify(err.error || (language === 'ru' ? 'Не удалось импортировать проект' : 'Failed to import project'));
+      }
+    } catch {
+      notify(language === 'ru' ? 'Ошибка сети при импорте проекта' : 'Network error importing project');
     }
   };
 
   const handleDeleteProject = async (id: string) => {
     if (projects.length <= 1) return;
-    await fetch(`/api/v1/projects/${id}`, { method: 'DELETE' });
-    setProjects((prev) => {
-      const next = prev.filter((p) => p.id !== id);
-      if (activeProjectId === id && next[0]) setActiveProjectId(next[0].id);
-      return next;
-    });
+    try {
+      const res = await fetch(`/api/v1/projects/${id}`, { method: 'DELETE' });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        notify(err.error || (language === 'ru' ? 'Не удалось удалить проект' : 'Failed to delete project'));
+        return;
+      }
+      setProjects((prev) => {
+        const next = prev.filter((p) => p.id !== id);
+        if (activeProjectId === id && next[0]) setActiveProjectId(next[0].id);
+        return next;
+      });
+    } catch {
+      notify(language === 'ru' ? 'Ошибка сети при удалении проекта' : 'Network error deleting project');
+    }
   };
 
   const handleStartJob = async (type: ComputationalJob['type'], title: string) => {

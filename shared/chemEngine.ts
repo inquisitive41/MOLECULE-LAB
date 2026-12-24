@@ -255,6 +255,18 @@ export function parseSmiles(input: string): MolecularGraph {
     throw new Error(`Could not parse any atoms from SMILES: ${smiles}`);
   }
 
+  // Downgrade implied aromatic bonds connecting separate ring systems (e.g. biphenyl c1ccccc1c2ccccc2)
+  const { rings } = findRings({ atoms, bonds });
+  for (const b of bonds) {
+    if (b.order === 1.5 && b.aromatic) {
+      const inSameRing = rings.some((r) => r.includes(b.from) && r.includes(b.to));
+      if (!inSameRing) {
+        b.order = 1;
+        b.aromatic = false;
+      }
+    }
+  }
+
   const laidOut = generate2DCoords({ atoms, bonds });
   return generate3DCoords(laidOut);
 }
@@ -1544,7 +1556,12 @@ export function assessToxicity(graph: MolecularGraph, name: string, smiles: stri
       if (hasDoubleO) {
         const hasHal = nbrs.some((n) => ['Cl', 'Br', 'F'].includes(atomMap.get(n.atomId)?.element ?? ''));
         if (hasHal) acidHalideCount += 1;
-        if (nbrs.length === 2 && !a.aromatic) aldehydeCount += 1;
+        const otherNbrs = nbrs.filter(
+          (n) => !(atomMap.get(n.atomId)?.element === 'O' && n.bond.order === 2),
+        );
+        if (otherNbrs.length === 1 && otherNbrs[0].bond.order === 1 && !a.aromatic) {
+          aldehydeCount += 1;
+        }
         // Alpha,beta-unsaturated carbonyl
         const alkeneC = nbrs.find((n) => {
           const na = atomMap.get(n.atomId);
@@ -2100,16 +2117,16 @@ export function buildMoleculeRecord(params: {
     polarizability += el.polarizability + hCount * ELEMENTS.H.polarizability;
   }
 
-  const { ringCount, ringAtomIds, aromaticRingCount } = findRings(graph);
+  const { ringCount, ringAtomIds, aromaticRingCount, rings } = findRings(graph);
 
-  // Rotatable bonds: single non-ring bonds between heavy atoms each with degree >= 2
+  // Rotatable bonds: single bonds not inside the same ring between heavy atoms each with degree >= 2
   let rotatableBonds = 0;
   for (const b of graph.bonds) {
     if (b.order !== 1 || b.aromatic) continue;
     const a1 = atomMap.get(b.from);
     const a2 = atomMap.get(b.to);
     if (!a1 || !a2 || a1.element === 'H' || a2.element === 'H') continue;
-    if (ringAtomIds.has(a1.id) && ringAtomIds.has(a2.id)) continue;
+    if (rings.some((r) => r.includes(a1.id) && r.includes(a2.id))) continue;
     if ((adj.get(a1.id)?.length ?? 0) >= 2 && (adj.get(a2.id)?.length ?? 0) >= 2) {
       rotatableBonds += 1;
     }
@@ -2122,28 +2139,40 @@ export function buildMoleculeRecord(params: {
   molarRefractivity = Number(molarRefractivity.toFixed(2));
   polarizability = Number(polarizability.toFixed(2));
 
+  const parseFiniteExt = (v: unknown): number | null => {
+    if (v === null || v === undefined) return null;
+    if (typeof v === 'string' && v.trim() === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const ext = params.externalProps;
+  const extLogP = parseFiniteExt(ext?.XLogP);
+  const extTpsa = parseFiniteExt(ext?.TPSA);
+  const effectiveLogP = extLogP !== null ? extLogP : logP;
+  const effectiveTpsa = extTpsa !== null ? extTpsa : tpsa;
+
   // Delaney ESOL approximation: logS = 0.16 - 0.63*LogP - 0.0062*MW + 0.066*RB - 0.74*AP
   const aromaticProportion = heavyAtomCount > 0 ? graph.atoms.filter((a) => a.aromatic).length / heavyAtomCount : 0;
   const solubilityLogS = Number(
-    (0.16 - 0.63 * logP - 0.0062 * molecularWeight + 0.066 * rotatableBonds - 0.74 * aromaticProportion).toFixed(2),
+    (0.16 - 0.63 * effectiveLogP - 0.0062 * molecularWeight + 0.066 * rotatableBonds - 0.74 * aromaticProportion).toFixed(2),
   );
 
   // Lipinski Rule of 5
   const lipinskiViolations =
     (molecularWeight > 500 ? 1 : 0) +
-    (logP > 5 ? 1 : 0) +
+    (effectiveLogP > 5 ? 1 : 0) +
     (hbd > 5 ? 1 : 0) +
     (hba > 10 ? 1 : 0);
 
-  const veberPass = rotatableBonds <= 10 && tpsa <= 140;
+  const veberPass = rotatableBonds <= 10 && effectiveTpsa <= 140;
 
   // Smooth desirability / QED-inspired descriptor (explicitly heuristic)
   const gauss = (val: number, mu: number, sigma: number) => Math.exp(-0.5 * ((val - mu) / sigma) ** 2);
   const qedEstimate = Number(
     Math.pow(
       Math.max(0.01, gauss(molecularWeight, 300, 140)) *
-        Math.max(0.01, gauss(logP, 2.2, 2.1)) *
-        Math.max(0.01, gauss(tpsa, 65, 45)) *
+        Math.max(0.01, gauss(effectiveLogP, 2.2, 2.1)) *
+        Math.max(0.01, gauss(effectiveTpsa, 65, 45)) *
         Math.max(0.01, gauss(hbd, 1.5, 2.2)) *
         Math.max(0.01, gauss(hba, 4.0, 3.2)) *
         Math.max(0.01, gauss(rotatableBonds, 3.5, 3.5)),
@@ -2161,7 +2190,6 @@ export function buildMoleculeRecord(params: {
   const toxicity = assessToxicity(graph, params.name, smiles);
   const fingerprint = computeFingerprint(graph);
 
-  const ext = params.externalProps;
   const properties: PropertyEntry[] = [
     // Physicochemical
     {
@@ -2178,21 +2206,21 @@ export function buildMoleculeRecord(params: {
     },
     {
       key: 'logP', labelEn: 'LogP (Octanol/Water)', labelRu: 'LogP (октанол/вода)',
-      category: 'physicochemical', value: ext?.XLogP != null ? Number(ext.XLogP) : logP, unit: 'log units',
-      method: ext?.XLogP != null ? 'PubChem XLogP3' : 'Wildman-Crippen atomic contribution (est.)',
-      source: ext?.XLogP != null ? 'PubChem PUG REST' : 'MOLECULE LAB Estimate',
-      modelType: ext?.XLogP != null ? 'external_database' : 'fragment_additive',
-      uncertainty: ext?.XLogP != null ? '±0.5' : '±0.75 (approx.)',
-      status: ext?.XLogP != null ? 'external_api' : 'estimated',
+      category: 'physicochemical', value: effectiveLogP, unit: 'log units',
+      method: extLogP !== null ? 'PubChem XLogP3' : 'Wildman-Crippen atomic contribution (est.)',
+      source: extLogP !== null ? 'PubChem PUG REST' : 'MOLECULE LAB Estimate',
+      modelType: extLogP !== null ? 'external_database' : 'fragment_additive',
+      uncertainty: extLogP !== null ? '±0.5' : '±0.75 (approx.)',
+      status: extLogP !== null ? 'external_api' : 'estimated',
     },
     {
       key: 'tpsa', labelEn: 'TPSA (Polar Surface Area)', labelRu: 'TPSA (полярная поверхность)',
-      category: 'physicochemical', value: ext?.TPSA != null ? Number(ext.TPSA) : tpsa, unit: 'Å²',
-      method: ext?.TPSA != null ? 'PubChem TPSA (Ertl)' : 'Ertl topological fragment sum (N, O, S, P)',
-      source: ext?.TPSA != null ? 'PubChem PUG REST' : 'MOLECULE LAB Graph Engine',
-      modelType: ext?.TPSA != null ? 'external_database' : 'fragment_additive',
+      category: 'physicochemical', value: effectiveTpsa, unit: 'Å²',
+      method: extTpsa !== null ? 'PubChem TPSA (Ertl)' : 'Ertl topological fragment sum (N, O, S, P)',
+      source: extTpsa !== null ? 'PubChem PUG REST' : 'MOLECULE LAB Graph Engine',
+      modelType: extTpsa !== null ? 'external_database' : 'fragment_additive',
       uncertainty: '±3.0 Å²',
-      status: ext?.TPSA != null ? 'external_api' : 'calculated',
+      status: extTpsa !== null ? 'external_api' : 'calculated',
     },
     {
       key: 'solubilityLogS', labelEn: 'Aqueous Solubility (ESOL)', labelRu: 'Растворимость в воде (ESOL)',
@@ -2356,8 +2384,8 @@ export function buildMoleculeRecord(params: {
     formula,
     molecularWeight,
     exactMass,
-    logP: ext?.XLogP != null ? Number(ext.XLogP) : logP,
-    tpsa: ext?.TPSA != null ? Number(ext.TPSA) : tpsa,
+    logP: effectiveLogP,
+    tpsa: effectiveTpsa,
     hbd,
     hba,
     rotatableBonds,
@@ -2440,7 +2468,7 @@ export function generateAnalogues(params: {
   });
 
   const candidates: MoleculeRecord[] = [];
-  const seenHashes = new Set<string>([`${seed.formula}|${seed.heavyAtomCount}|${seed.logP}|${seed.tpsa}`]);
+  const seenHashes = new Set<string>([`${seed.formula}|${seed.canonicalSmiles || seed.smiles}`]);
   let rejectedCount = 0;
   let blockedCount = 0;
   let duplicateCount = 0;
@@ -2503,7 +2531,7 @@ export function generateAnalogues(params: {
         blockedCount += 1;
         continue;
       }
-      const key = `${mol.formula}|${mol.smiles}`;
+      const key = `${mol.formula}|${mol.canonicalSmiles || mol.smiles}`;
       if (seenHashes.has(key)) {
         duplicateCount += 1;
         continue;
@@ -2534,10 +2562,12 @@ export function generateAnalogues(params: {
         },
       });
       if (!mol.toxicity.isBlocked && mol.stability.isValenceValid) {
-        const key = `${mol.formula}|${mol.heavyAtomCount}|${mol.logP}|${mol.tpsa}|${mol.hbd}|${mol.hba}`;
+        const key = `${mol.formula}|${mol.canonicalSmiles || mol.smiles}`;
         if (!seenHashes.has(key)) {
           seenHashes.add(key);
           candidates.push(mol);
+        } else {
+          duplicateCount += 1;
         }
       }
     }
@@ -3180,22 +3210,26 @@ export function parseQMOutput(filename: string, content: string): QMImportedResu
   }
 
   // Gaussian Alpha occ / virt eigenvalues (in Hartree -> convert to eV)
-  if (homoEv === null) {
-    const occMatches = [...text.matchAll(/Alpha\s+occ\.\s+eigenvalues\s+--\s*([^\n\r]+)/gi)];
-    if (occMatches.length > 0) {
-      const nums = occMatches[occMatches.length - 1][1].trim().split(/\s+/).map(Number).filter(Number.isFinite);
-      if (nums.length > 0) {
-        homoEv = Number((nums[nums.length - 1] * HARTREE_TO_EV).toFixed(3));
-      }
+  // Always read from the LAST SCF cycle (final converged geometry)
+  const occMatches = [...text.matchAll(/Alpha\s+occ\.\s+eigenvalues\s+--\s*([^\n\r]+)/gi)];
+  const virtMatches = [...text.matchAll(/Alpha\s+virt\.\s+eigenvalues\s+--\s*([^\n\r]+)/gi)];
+  if (homoEv === null && occMatches.length > 0) {
+    const lastOcc = occMatches[occMatches.length - 1];
+    const nums = lastOcc[1].trim().split(/\s+/).map(Number).filter(Number.isFinite);
+    if (nums.length > 0) {
+      homoEv = Number((nums[nums.length - 1] * HARTREE_TO_EV).toFixed(3));
     }
   }
-  if (lumoEv === null) {
-    const virtMatches = [...text.matchAll(/Alpha\s+virt\.\s+eigenvalues\s+--\s*([^\n\r]+)/gi)];
-    if (virtMatches.length > 0) {
-      const nums = virtMatches[0][1].trim().split(/\s+/).map(Number).filter(Number.isFinite);
-      if (nums.length > 0) {
-        lumoEv = Number((nums[0] * HARTREE_TO_EV).toFixed(3));
-      }
+  if (lumoEv === null && virtMatches.length > 0) {
+    const lastOccIdx = occMatches.length > 0 ? (occMatches[occMatches.length - 1].index ?? 0) : -1;
+    const firstVirtAfterLastOcc =
+      lastOccIdx >= 0
+        ? virtMatches.find((m) => (m.index ?? 0) > lastOccIdx)
+        : virtMatches[virtMatches.length - 1];
+    const targetVirt = firstVirtAfterLastOcc ?? virtMatches[virtMatches.length - 1];
+    const nums = targetVirt[1].trim().split(/\s+/).map(Number).filter(Number.isFinite);
+    if (nums.length > 0) {
+      lumoEv = Number((nums[0] * HARTREE_TO_EV).toFixed(3));
     }
   }
 
