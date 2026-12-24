@@ -1,0 +1,6 @@
+{
+  "name": "MOLECULE LAB",
+  "description": "Интеллектуальная научная платформа проектирования, поиска, анализа и многокритериальной оптимизации молекулярных структур. Scientific platform for molecular design, property analysis, and multi-objective optimization.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
