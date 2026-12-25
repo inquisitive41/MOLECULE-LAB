@@ -11,8 +11,9 @@ import {
   YAxis,
   ZAxis,
 } from 'recharts';
-import { Play } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Play } from 'lucide-react';
 import { genId, runNSGA2Optimization } from '../../../shared/chemEngine.ts';
+import { checkConstraintFeasibility } from '../../../shared/satSolver.ts';
 import type {
   Language,
   OptimizationConfig,
@@ -82,6 +83,23 @@ export function OptimizationView({
     setCompareRunAId(project.optimizationRuns[0]?.id ?? '');
     setCompareRunBId(project.optimizationRuns[1]?.id ?? '');
   }, [project.id]);
+
+  const constraintDiag = useMemo(
+    () =>
+      checkConstraintFeasibility(
+        {
+          mwMin,
+          mwMax,
+          logPMin,
+          logPMax,
+          tpsaMax,
+          requireSafetyPass: requireSafety,
+          allowedElements: project.allowedElements,
+        },
+        project.molecules,
+      ),
+    [mwMin, mwMax, logPMin, logPMax, tpsaMax, requireSafety, project.allowedElements, project.molecules],
+  );
 
   const handleRun = () => {
     const config: OptimizationConfig = {
@@ -239,6 +257,48 @@ export function OptimizationView({
             </label>
           </div>
         </div>
+      </div>
+
+      {/* SAT Constraint Feasibility & Conflict Diagnostic */}
+      <div
+        className={`px-3.5 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+          constraintDiag.feasible
+            ? 'border-teal-500/30 bg-teal-500/5 text-slate-700 dark:text-slate-200'
+            : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+        }`}
+      >
+        <div className="flex items-start gap-2">
+          {constraintDiag.feasible ? (
+            <CheckCircle2 className="w-4 h-4 text-teal-500 shrink-0 mt-0.5" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+          )}
+          <div>
+            {constraintDiag.feasible ? (
+              <span>
+                {language === 'ru'
+                  ? `SAT-проверка ограничений пройдена: совместимых структур в пуле — ${constraintDiag.matchingCount} из ${project.molecules.length}.`
+                  : `SAT constraint check passed: ${constraintDiag.matchingCount} of ${project.molecules.length} pool structures satisfy all rules.`}
+              </span>
+            ) : (
+              <div>
+                <span className="font-semibold">
+                  {constraintDiag.reason === 'logical_contradiction'
+                    ? language === 'ru'
+                      ? 'Логическое противоречие в ограничениях (UNSAT): '
+                      : 'Logical contradiction in constraints (UNSAT): '
+                    : language === 'ru'
+                      ? 'Нет допустимых структур в пуле — конфликтующее ядро правил (UNSAT core): '
+                      : 'No feasible structures in pool — minimal conflicting rule core (UNSAT core): '}
+                </span>
+                <span className="font-mono text-[11px]">{constraintDiag.conflictCore.join(' ∧ ')}</span>
+              </div>
+            )}
+          </div>
+        </div>
+        <span className="font-mono text-[11px] opacity-75 tabular-nums">
+          {constraintDiag.status.toUpperCase()} · {constraintDiag.durationMs} ms
+        </span>
       </div>
 
       {/* Results */}

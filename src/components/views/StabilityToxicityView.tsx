@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Database, Info, Loader2, ShieldAlert, Zap } from 'lucide-react';
+import { kekulizeGraph } from '../../../shared/satSolver.ts';
 import type { BioAssaySummary, Language, MoleculeRecord } from '../../../shared/types.ts';
 import { TRANSLATIONS } from '../../i18n/translations.ts';
 
@@ -39,6 +40,11 @@ export function StabilityToxicityView({ molecule, language, onRunFFOpt }: Stabil
     setAssayData(null);
     setAssayError('');
   }, [molecule?.id]);
+
+  const kekule = useMemo(() => {
+    if (!molecule) return null;
+    return kekulizeGraph(molecule.graph);
+  }, [molecule?.id, molecule?.graph]);
 
   const fetchBioAssay = async () => {
     const cid = cidInput.trim();
@@ -150,6 +156,42 @@ export function StabilityToxicityView({ molecule, language, onRunFFOpt }: Stabil
             );
           })}
         </div>
+
+        {/* SAT-Based Aromatic Kekulization Check */}
+        {kekule && kekule.status !== 'not_applicable' && (
+          <div className="mt-3 p-3.5 rounded-2xl glass-panel flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5">
+              {kekule.satisfiable ? (
+                <CheckCircle2 className="w-4 h-4 text-teal-500 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+              )}
+              <div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100">
+                  {language === 'ru'
+                    ? 'SAT-кекулизация ароматической системы'
+                    : 'SAT Aromatic Kekulization Check'}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {kekule.satisfiable
+                    ? language === 'ru'
+                      ? `Подтверждено точное чередование связей: ${kekule.assignedDoubleBonds} двойных, ${kekule.assignedSingleBonds} одинарных (из ${kekule.aromaticBondCount} аромат.).`
+                      : `Exact alternating assignment verified: ${kekule.assignedDoubleBonds} double, ${kekule.assignedSingleBonds} single (of ${kekule.aromaticBondCount} aromatic bonds).`
+                    : kekule.status === 'unsat'
+                      ? language === 'ru'
+                        ? `Невозможно расставить чередующиеся связи для текущей валентности (конфликт: ${kekule.conflictingAtomIds.join(', ') || 'ароматический цикл'}).`
+                        : `No valid Kekule assignment satisfies valence constraints (conflict: ${kekule.conflictingAtomIds.join(', ') || 'aromatic ring'}).`
+                      : language === 'ru'
+                        ? 'Достигнут лимит шагов решателя (status: unknown).'
+                        : 'Solver step budget reached (status: unknown).'}
+                </p>
+              </div>
+            </div>
+            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              {kekule.status.toUpperCase()} · {kekule.durationMs} ms
+            </span>
+          </div>
+        )}
       </section>
 
       {/* Toxicity Endpoints & Alerts */}

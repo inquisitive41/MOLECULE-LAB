@@ -37,7 +37,7 @@ import {
   runNSGA2Optimization,
   tanimotoSimilarity,
 } from '../shared/chemEngine.ts';
-import { createDefaultProjects } from '../shared/seedLibrary.ts';
+import { createDefaultProjects, createSeedMolecules } from '../shared/seedLibrary.ts';
 import {
   listAIProviders,
   resolveSecretForProfile,
@@ -46,6 +46,13 @@ import {
   validateProfileInput,
   validateTemperature,
 } from '../server/aiProviders.ts';
+import {
+  CnfBuilder,
+  checkConstraintFeasibility,
+  findUnsatCore,
+  kekulizeGraph,
+  solveSat,
+} from '../shared/satSolver.ts';
 import type { MoleculeRecord, OptimizationConfig } from '../shared/types.ts';
 
 let passed = 0;
@@ -702,6 +709,111 @@ check('validateCustomBaseUrl blocks 0.0.0.0/8, CGNAT 100.64.0.0/10, and mapped I
   assert.throws(() => validateCustomBaseUrl('https://[::ffff:127.0.0.1]/v1'));
   assert.throws(() => validateCustomBaseUrl('https://[::ffff:169.254.169.254]/v1'));
   assert.equal(validateCustomBaseUrl('https://100.128.0.1/v1'), 'https://100.128.0.1/v1');
+});
+
+console.log('\n=== 12. SAT SOLVER, KEKULIZATION & CONSTRAINT DIAGNOSTICS ===');
+check('DPLL SAT solver solves 3-SAT and extracts minimal UNSAT core', () => {
+  // Satisfiable 3-SAT: (x1 v x2) ^ (-x1 v x3) ^ (-x2 v -x3) ^ (x1)
+  const cnf = new CnfBuilder();
+  const x1 = cnf.newVar();
+  const x2 = cnf.newVar();
+  const x3 = cnf.newVar();
+  cnf.addClause([x1, x2]);
+  cnf.addClause([-x1, x3]);
+  cnf.addClause([-x2, -x3]);
+  cnf.addClause([x1]);
+  const res = solveSat(cnf.numVars, cnf.clauses);
+  assert.equal(res.status, 'sat');
+  assert.equal(res.assignment[x1], true);
+  assert.equal(res.assignment[x3], true);
+  assert.equal(res.assignment[x2], false);
+
+  // UNSAT core: a & b imply contradiction while c & d are unrelated
+  const c2 = new CnfBuilder();
+  const a = c2.newVar();
+  const b = c2.newVar();
+  const c = c2.newVar();
+  const d = c2.newVar();
+  c2.addClause([-a, -b]);
+  const core = findUnsatCore(c2.numVars, c2.clauses, [
+    { lit: a, tag: 'rule_a' },
+    { lit: b, tag: 'rule_b' },
+    { lit: c, tag: 'unrelated_c' },
+    { lit: d, tag: 'unrelated_d' },
+  ]);
+  assert.equal(core.status, 'unsat');
+  assert.deepEqual(core.coreTags.sort(), ['rule_a', 'rule_b']);
+});
+
+check('SAT Kekulization succeeds for ALL 24 seed molecules with explicit 1/2 bonds', () => {
+  const fullSeeds = createSeedMolecules();
+  assert.equal(fullSeeds.length, 24);
+  for (const m of fullSeeds) {
+    const k = kekulizeGraph(m.graph);
+    assert.equal(k.satisfiable, true, `Kekulization failed for ${m.name} (${m.smiles}): ${k.status} conflicts=${k.conflictingAtomIds.join(',')}`);
+    if (k.status === 'sat') {
+      assert.ok(k.aromaticBondCount > 0);
+      assert.equal(k.assignedDoubleBonds + k.assignedSingleBonds, k.aromaticBondCount);
+      assert.ok(k.graph.bonds.every((b) => b.order !== 1.5), `${m.name} still has order 1.5 bonds after Kekulization`);
+    }
+  }
+  const caffeine = fullSeeds.find((m) => m.name === 'Caffeine')!;
+  const kc = kekulizeGraph(caffeine.graph);
+  assert.equal(kc.status, 'sat');
+  assert.equal(kc.assignedDoubleBonds, 2, `Expected 2 Kekule double bonds in Caffeine, got ${kc.assignedDoubleBonds}`);
+
+  const uracil = fullSeeds.find((m) => m.name === 'Uracil')!;
+  const ku = kekulizeGraph(uracil.graph);
+  assert.equal(ku.status, 'sat');
+  assert.equal(ku.assignedDoubleBonds, 1, `Expected 1 Kekule double bond in Uracil, got ${ku.assignedDoubleBonds}`);
+});
+
+check('SAT Kekulization rejects impossible odd-parity aromatic 5-carbon ring (UNSAT)', () => {
+  const badArom = {
+    atoms: [
+      { id: 'c1', element: 'C', x: 0, y: 0, aromatic: true, charge: 0 },
+      { id: 'c2', element: 'C', x: 1, y: 0, aromatic: true, charge: 0 },
+      { id: 'c3', element: 'C', x: 1, y: 1, aromatic: true, charge: 0 },
+      { id: 'c4', element: 'C', x: 0, y: 1, aromatic: true, charge: 0 },
+      { id: 'c5', element: 'C', x: -0.5, y: 0.5, aromatic: true, charge: 0 },
+    ],
+    bonds: [
+      { id: 'b1', from: 'c1', to: 'c2', order: 1.5 as const, aromatic: true },
+      { id: 'b2', from: 'c2', to: 'c3', order: 1.5 as const, aromatic: true },
+      { id: 'b3', from: 'c3', to: 'c4', order: 1.5 as const, aromatic: true },
+      { id: 'b4', from: 'c4', to: 'c5', order: 1.5 as const, aromatic: true },
+      { id: 'b5', from: 'c5', to: 'c1', order: 1.5 as const, aromatic: true },
+    ],
+  };
+  const k = kekulizeGraph(badArom);
+  assert.equal(k.satisfiable, false);
+  assert.equal(k.status, 'unsat');
+  assert.ok(k.conflictingAtomIds.length > 0, 'Expected non-empty conflictingAtomIds');
+});
+
+check('checkConstraintFeasibility diagnoses SAT, logical contradiction & minimal UNSAT core', () => {
+  const ok = checkConstraintFeasibility(
+    { mwMin: 120, mwMax: 450, logPMin: -1, logPMax: 4.5, tpsaMax: 120, requireSafetyPass: true },
+    allSeeds,
+  );
+  assert.equal(ok.feasible, true);
+  assert.equal(ok.status, 'sat');
+  assert.ok(ok.matchingCount > 0);
+
+  const inverted = checkConstraintFeasibility(
+    { mwMin: 400, mwMax: 150, logPMin: -1, logPMax: 4.5, tpsaMax: 120, requireSafetyPass: true },
+    allSeeds,
+  );
+  assert.equal(inverted.feasible, false);
+  assert.equal(inverted.reason, 'logical_contradiction');
+
+  const tight = checkConstraintFeasibility(
+    { mwMin: 300, mwMax: 500, logPMin: -5, logPMax: 10, tpsaMax: 20, requireSafetyPass: true },
+    allSeeds,
+  );
+  assert.equal(tight.feasible, false);
+  assert.equal(tight.status, 'unsat');
+  assert.ok(tight.conflictCore.length >= 1 && tight.conflictCore.length <= 6);
 });
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed\n`);
